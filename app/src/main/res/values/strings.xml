@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tapless</string>
+    <string name="service_desc">Tapless aapki awaaz se phone par tap, swipe, type aur app kholne jaise kaam karta hai. Ye screen padhta hai, lekin bank, UPI aur password wali screens par ruk jata hai.</string>
+</resources>
