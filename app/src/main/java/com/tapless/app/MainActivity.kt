@@ -55,7 +55,8 @@ class MainActivity : Activity() {
     private lateinit var empty: View
     private lateinit var chatScroll: ScrollView
     private lateinit var chatBox: LinearLayout
-    private lateinit var banner: TextView
+    private lateinit var setupCard: LinearLayout
+    private var setupDismissed = false
     private lateinit var wakePill: TextView
     private lateinit var input: EditText
     private lateinit var actionBtn: ImageButton
@@ -102,13 +103,21 @@ class MainActivity : Activity() {
         return b
     }
 
+    private fun dialogTheme() =
+        if (night) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
+
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     // ---------- build UI ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val sysNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        night = when (Store.theme(this)) {
+            1 -> false
+            2 -> true
+            else -> sysNight
+        }
         if (night) {
             cBg = 0xFF131314.toInt(); cSurface = 0xFF1E1F20.toInt(); cUser = 0xFF303134.toInt()
             cText = 0xFFE3E3E3.toInt(); cSub = 0xFF9AA0A6.toInt(); cAccent = 0xFF8AB4F8.toInt()
@@ -120,10 +129,8 @@ class MainActivity : Activity() {
         }
         window.statusBarColor = cBg
         window.navigationBarColor = cBg
-        if (!night) {
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        }
+        window.decorView.systemUiVisibility = if (night) 0 else
+            (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -131,14 +138,12 @@ class MainActivity : Activity() {
 
         root.addView(buildTopBar(), lp(MATCH, WRAP))
 
-        banner = TextView(this)
-        banner.textSize = 14f
-        banner.setTextColor(cDanger)
-        banner.background = rounded(cSurface, 16)
-        banner.setPadding(dp(16), dp(12), dp(16), dp(12))
-        banner.text = "⚠️ Accessibility band hai, isliye phone control nahi hoga. Chalu karne ke liye yahan dabao."
-        banner.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        root.addView(banner, lp(MATCH, WRAP, top = 4, left = 12, right = 12, bottom = 4))
+        setupCard = LinearLayout(this)
+        setupCard.orientation = LinearLayout.VERTICAL
+        setupCard.background = rounded(cSurface, 20)
+        setupCard.setPadding(dp(16), dp(14), dp(16), dp(10))
+        setupCard.visibility = View.GONE
+        root.addView(setupCard, lp(MATCH, WRAP, top = 4, left = 12, right = 12, bottom = 4))
 
         val content = FrameLayout(this)
         empty = buildEmpty()
@@ -174,6 +179,12 @@ class MainActivity : Activity() {
 
         setContentView(root)
         askPermissions()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("askPerms", false)) askPermissions()
     }
 
     private fun buildTopBar(): View {
@@ -410,7 +421,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         UiHook.activity = this
-        banner.visibility = if (TaplessService.instance == null) View.VISIBLE else View.GONE
+        refreshSetup()
         updateWakeLabel()
         rebuildChat()
         Bus.listener = { e -> onEvent(e) }
@@ -433,11 +444,111 @@ class MainActivity : Activity() {
 
     private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    private fun wantedPerms(): List<String> {
+        val w = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+        if (Build.VERSION.SDK_INT >= 33) w.add(Manifest.permission.POST_NOTIFICATIONS)
+        return w
+    }
+
+    private fun pendingPerms() = wantedPerms().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
     private fun askPermissions() {
-        val wanted = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
-        if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
-        val need = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+        val need = pendingPerms()
+        if (need.isEmpty()) return
+        val blocked = Store.asked(this) && need.none { shouldShowRequestPermissionRationale(it) }
+        if (blocked) {
+            toast("Popup nahi aa raha. Ab App info → Permissions mein jaakar Allow karo.")
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } else {
+            Store.setAsked(this)
+            requestPermissions(need.toTypedArray(), 1)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshSetup()
+    }
+
+    private fun batteryOk(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun askBattery() {
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    private fun setupRow(label: String, ok: Boolean, action: String, onClick: () -> Unit) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        val mark = TextView(this)
+        mark.text = if (ok) "✅" else "⬜"
+        mark.textSize = 16f
+        row.addView(mark, lp(WRAP, WRAP, right = 10))
+        val t = TextView(this)
+        t.text = label
+        t.textSize = 14f
+        t.setTextColor(if (ok) cSub else cText)
+        row.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (!ok) {
+            val b = TextView(this)
+            b.text = action
+            b.textSize = 13f
+            b.setTextColor(cOnAccent)
+            b.background = ripple(rounded(cAccent, 16))
+            b.setPadding(dp(14), dp(7), dp(14), dp(7))
+            b.setOnClickListener { onClick() }
+            row.addView(b)
+        }
+        setupCard.addView(row, lp(MATCH, WRAP, top = 8))
+    }
+
+    private fun refreshSetup() {
+        val permsOk = pendingPerms().isEmpty()
+        val accOk = TaplessService.instance != null
+        val keyOk = Store.apiKey(this).isNotBlank()
+        setupCard.removeAllViews()
+        if ((permsOk && accOk && keyOk) || setupDismissed) {
+            setupCard.visibility = View.GONE
+            return
+        }
+        setupCard.visibility = View.VISIBLE
+        val title = TextView(this)
+        title.text = "Setup (2 minute)"
+        title.textSize = 16f
+        title.setTextColor(cText)
+        title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setupCard.addView(title)
+        setupRow("Permissions: mic, contacts, call", permsOk, "Allow") { askPermissions() }
+        setupRow("Accessibility ON (phone control)", accOk, "Chalu karo") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        if (!accOk) {
+            val hint = TextView(this)
+            hint.text = "Tapless grey ho ya ON na ho to: App info kholo → ⋮ → Allow restricted settings, phir dobara Accessibility mein jao."
+            hint.textSize = 12f
+            hint.setTextColor(cSub)
+            hint.setOnClickListener {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+            setupCard.addView(hint, lp(MATCH, WRAP, top = 4, left = 28))
+        }
+        setupRow("Gemini key (sawal-jawab ke liye)", keyOk, "Key daalo") { showSettings() }
+        setupRow("Battery: background mein chalne do", batteryOk(), "Allow") { askBattery() }
+        val later = TextView(this)
+        later.text = "Baad mein"
+        later.textSize = 13f
+        later.setTextColor(cSub)
+        later.gravity = Gravity.END
+        later.setPadding(0, dp(8), 0, dp(4))
+        later.setOnClickListener { setupDismissed = true; refreshSetup() }
+        setupCard.addView(later, lp(MATCH, WRAP))
     }
 
     private fun sendTyped() {
@@ -453,7 +564,7 @@ class MainActivity : Activity() {
         val s = TaplessService.instance
         if (s == null) {
             Bus.user(t)
-            Bus.notice("⚠️ Pehle Accessibility ON karo (upar wala laal button), phir dobara bolo.")
+            Bus.notice("⚠️ Pehle Accessibility ON karo (upar Setup card mein), phir dobara bolo.")
             return
         }
         s.run(t)
@@ -483,10 +594,10 @@ class MainActivity : Activity() {
         if (TaplessService.instance == null) {
             toast("Pehle Accessibility ON karo, warna Hey Tapless kaam nahi karega.")
         }
-        ListenService.start(this)
-        ListenService.active = true
+        val ok = ListenService.start(this)
+        ListenService.active = ok
         updateWakeLabel()
-        toast("Chalu. Ab \"Hey Tapless\" bolkar kaam batao.")
+        toast(if (ok) "Chalu. Ab \"Hey Tapless\" bolkar kaam batao." else "Hey Tapless chalu nahi ho paya. App khuli rakhkar dobara try karo.")
     }
 
     private fun startListening() {
@@ -559,16 +670,16 @@ class MainActivity : Activity() {
         listenSpark.setAnimated(false)
         if (resumeWake) {
             resumeWake = false
-            ListenService.start(this)
-            ListenService.active = true
+            ListenService.active = ListenService.start(this)
             updateWakeLabel()
         }
     }
 
     private fun showMenu(anchor: View) {
-        val m = PopupMenu(this, anchor)
+        val m = PopupMenu(android.view.ContextThemeWrapper(this, if (night) android.R.style.Theme_Material else android.R.style.Theme_Material_Light), anchor)
         m.menu.add(0, 1, 0, "History")
         m.menu.add(0, 2, 1, "Settings")
+        m.menu.add(0, 7, 1, "Theme: " + listOf("System", "Light", "Dark")[Store.theme(this)] + " (badlo)")
         m.menu.add(0, 3, 2, "Naya chat")
         m.menu.add(0, 4, 3, if (Store.lang(this) == "hi-IN") "Bhasha: हिन्दी → English" else "Bhasha: English → हिन्दी")
         m.menu.add(0, 5, 4, "Accessibility settings")
@@ -578,6 +689,7 @@ class MainActivity : Activity() {
                 1 -> showHistory()
                 2 -> showSettings()
                 3 -> { Bus.clear(); rebuildChat() }
+                7 -> { Store.setTheme(this, (Store.theme(this) + 1) % 3); recreate() }
                 4 -> Store.saveLang(this, if (Store.lang(this) == "hi-IN") "en-IN" else "hi-IN")
                 5 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 6 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
@@ -594,7 +706,7 @@ class MainActivity : Activity() {
         tv.setPadding(dp(20), dp(10), dp(20), dp(10))
         val sv = ScrollView(this)
         sv.addView(tv)
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, dialogTheme())
             .setTitle("History")
             .setView(sv)
             .setPositiveButton("Theek hai", null)
@@ -622,15 +734,34 @@ class MainActivity : Activity() {
         box.addView(key)
         box.addView(model)
         box.addView(wake)
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this, dialogTheme())
             .setTitle("Settings")
             .setMessage("Key sirf is phone mein save hoti hai. Wake words mein wo likho jo phone 'Tapless' bolne par sunta hai.")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
                 Store.save(this, key.text.toString(), model.text.toString(), wake.text.toString())
                 toast("Save ho gaya")
+                refreshSetup()
             }
+            .setNeutralButton("Key test karo", null)
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        dlg.show()
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val k = key.text.toString().trim()
+            if (k.isEmpty()) {
+                toast("Pehle key paste karo")
+            } else {
+                toast("Check kar raha hoon…")
+                Thread {
+                    try {
+                        val m = Gemini.findWorkingModel(k)
+                        runOnUiThread { model.setText(m); toast("✅ Key sahi hai. Model: $m. Ab Save dabao.") }
+                    } catch (e: Exception) {
+                        runOnUiThread { toast("❌ ${e.message}") }
+                    }
+                }.start()
+            }
+        }
     }
 }

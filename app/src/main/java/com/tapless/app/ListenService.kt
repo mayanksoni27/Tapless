@@ -32,8 +32,11 @@ class ListenService : Service() {
         private const val NOTIF_ID = 1
         @Volatile var active = false
 
-        fun start(c: Context) {
+        fun start(c: Context): Boolean = try {
             c.startForegroundService(Intent(c, ListenService::class.java))
+            true
+        } catch (e: Exception) {
+            false
         }
 
         fun stop(c: Context) {
@@ -178,7 +181,11 @@ class ListenService : Service() {
         val s = TaplessService.instance
         if (s == null) {
             Toast.makeText(this, "Pehle Tapless ka Accessibility ON karo", Toast.LENGTH_LONG).show()
-            Bus.log("Pehle Accessibility ON karo.")
+            Bus.log("⚠️ Pehle Accessibility ON karo.")
+            try {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+            }
             return
         }
         s.run(cmd)

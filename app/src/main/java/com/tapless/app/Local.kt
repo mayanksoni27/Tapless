@@ -41,6 +41,13 @@ object Local {
             }
         }
 
+        // Brightness
+        if (has(t, "brightness", "ब्राइटनेस", "roshni", "रोशनी")) {
+            val dn = has(t, "kam", "कम", "down", "low", "घटा", "ghata")
+            val up = has(t, "badha", "बढ़ा", "बढा", "up", "zyada", "ज्यादा", "high")
+            if (dn != up) { say(a.brightnessStep(up)); return true }
+        }
+
         // System buttons
         if (has(t, "screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) {
             a.leaveSelf(); say(a.screenshot()); return true

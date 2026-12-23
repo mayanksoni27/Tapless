@@ -11,13 +11,27 @@ android {
         applicationId = "com.tapless.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    // Har build ek hi key se sign hoti hai, taaki naya APK purane ke upar bina uninstall kiye install ho.
+    signingConfigs {
+        create("tapless") {
+            storeFile = file("tapless.jks")
+            storePassword = "tapless123"
+            keyAlias = "tapless"
+            keyPassword = "tapless123"
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("tapless")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("tapless")
         }
     }
     compileOptions {

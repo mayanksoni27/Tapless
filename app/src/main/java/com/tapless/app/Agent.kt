@@ -7,6 +7,8 @@ import java.io.IOException
 /** Kaam ko steps mein todta hai: screen dekho -> AI se pucho -> ek action karo -> dohrao. */
 class Agent(private val svc: TaplessService, private val a: Actions, private val ov: Overlay) {
     private val history = ArrayList<String>()
+    private var modelFixed = false
+    private var curModel = ""
 
     companion object {
         const val MAX_STEPS = 20
@@ -29,7 +31,7 @@ wait {"seconds":1-5}
 web_search {"query":"..."}   open_url {"url":"https://..."}
 call {"who":"contact name or phone number"}
 alarm {"hour":0-23,"minute":0-59,"label":"..."}   timer {"seconds":N}
-torch {"on":true|false}   volume {"direction":"up|down","steps":1-5}
+torch {"on":true|false}   volume {"direction":"up|down","steps":1-5}   brightness {"percent":0-100}
 open_settings {"page":"wifi|bluetooth|display|sound|battery|location|apps|storage|accessibility|nfc|date|language|airplane|main"}
 confirm {"question":"short yes/no question in Hinglish"}
 done {"message":"short Hinglish result, or why it is not possible"}
@@ -37,6 +39,7 @@ done {"message":"short Hinglish result, or why it is not possible"}
 Rules:
 - If the user only asks a question or wants to chat, use answer right away. Do not touch the phone.
 - Use element ids only from the CURRENT screen list. After every action you receive the new screen.
+- For Wi-Fi, Bluetooth, airplane mode, hotspot, DND toggles: use quick_settings, then tap the matching tile.
 - Prefer direct actions (open_app, alarm, timer, call, web_search, open_settings) over navigating through menus.
 - Before sending a message or post, paying, deleting, or any irreversible step, use confirm first.
 - Never type passwords, OTPs, card numbers or UPI PINs. If one is needed, use done and ask the user to do that step.
@@ -56,7 +59,7 @@ Rules:
             Bus.notice("⚠️ Is kaam ke liye Gemini key chahiye. Menu (⋮) → Settings mein key daalo. Torch, volume, call, app kholna jaise seedhe kaam bina key ke chalte hain.")
             return
         }
-        val model = Store.model(svc)
+        curModel = Store.model(svc)
         val apps = a.launcherApps().joinToString(", ") { it.first }
         var lastSig = ""
         var repeats = 0
@@ -73,7 +76,7 @@ Rules:
             Bus.thinking()
 
             val reply = try {
-                Gemini.ask(key, model, SYSTEM, buildPrompt(command, apps, snap, ownApp, chatCtx))
+                askAI(key, buildPrompt(command, apps, snap, ownApp, chatCtx))
             } catch (e: Gemini.GeminiError) {
                 Bus.notice("❌ ${e.message}")
                 return
@@ -121,6 +124,22 @@ Rules:
             Thread.sleep(if (act == "wait") 100L else 1200L)
         }
         Bus.notice("⏱ Bahut steps ho gaye, ruk gaya.")
+    }
+
+    private fun askAI(key: String, prompt: String): String {
+        try {
+            return Gemini.ask(key, curModel, SYSTEM, prompt)
+        } catch (e: Gemini.GeminiError) {
+            if (e.code == 404 && !modelFixed) {
+                modelFixed = true
+                val m = Gemini.findWorkingModel(key)
+                Store.saveModel(svc, m)
+                curModel = m
+                Bus.step("Model badalkar $m kiya")
+                return Gemini.ask(key, curModel, SYSTEM, prompt)
+            }
+            throw e
+        }
     }
 
     private fun buildPrompt(command: String, apps: String, snap: Screen.Snap?, ownApp: Boolean, chatCtx: String): String {
@@ -183,6 +202,7 @@ Rules:
         "timer" -> a.timer(o.optInt("seconds", 0))
         "torch" -> a.torch(o.optBoolean("on", true))
         "volume" -> a.volume(o.optString("direction") == "up", o.optInt("steps", 2))
+        "brightness" -> a.brightness(o.optInt("percent", 50))
         "open_settings" -> a.openSettings(o.optString("page"))
         "confirm" -> if (ov.confirm(o.optString("question", "Karun?"))) "user ne haan kaha" else "__stop__"
         else -> "unknown action '$act'"

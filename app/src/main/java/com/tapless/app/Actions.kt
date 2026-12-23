@@ -245,6 +245,9 @@ class Actions(private val svc: TaplessService) {
             name = digits
             number = digits
         } else {
+            if (svc.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                return askPermissionsInApp("Naam se call karne ke liye Contacts ki permission chahiye.")
+            }
             val r = lookupContact(who.trim())
                 ?: return "contact '$who' nahi mila (naam Hindi/English mein alag ho sakta hai, ya contacts ki permission band hai)"
             name = r.first
@@ -297,6 +300,34 @@ class Actions(private val svc: TaplessService) {
             )
         }
         return if (up) "volume badhaya" else "volume kam kiya"
+    }
+
+    fun brightness(percent: Int): String {
+        if (!Settings.System.canWrite(svc)) {
+            launch(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${svc.packageName}")))
+            return "Brightness badalne ke liye 'Modify system settings' allow karo (settings khol di hain), phir dobara bolo."
+        }
+        val v = percent.coerceIn(0, 100) * 255 / 100
+        Settings.System.putInt(svc.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        Settings.System.putInt(svc.contentResolver, Settings.System.SCREEN_BRIGHTNESS, v)
+        return "brightness ${percent.coerceIn(0, 100)}% kiya"
+    }
+
+    fun brightnessStep(up: Boolean): String {
+        val cur = try {
+            Settings.System.getInt(svc.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        } catch (e: Exception) {
+            128
+        }
+        val pct = cur * 100 / 255
+        return brightness(if (up) pct + 25 else pct - 25)
+    }
+
+    /** Service permission maang nahi sakti, isliye Tapless khol deta hai jahan popup aata hai. */
+    fun askPermissionsInApp(why: String): String {
+        Bus.notice("🔑 $why Tapless khol raha hoon, wahan Allow dabao.")
+        launch(Intent(svc, MainActivity::class.java).putExtra("askPerms", true))
+        return "permission chahiye"
     }
 
     fun openSettings(page: String): String {

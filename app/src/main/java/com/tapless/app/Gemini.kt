@@ -6,7 +6,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object Gemini {
-    class GeminiError(msg: String) : Exception(msg)
+    class GeminiError(msg: String, val code: Int = 0) : Exception(msg)
 
     /** Gemini ko ek sawal bhejta hai aur JSON text wapas deta hai. Blocking hai, background thread se chalao. */
     fun ask(key: String, model: String, system: String, prompt: String): String {
@@ -45,7 +45,7 @@ object Gemini {
                     Thread.sleep(3000L * attempt)
                     continue
                 }
-                throw GeminiError(friendly(code, text))
+                throw GeminiError(friendly(code, text), code)
             } finally {
                 c.disconnect()
             }
@@ -77,5 +77,53 @@ object Gemini {
             429 -> "Free limit khatam ho gayi. Thodi der baad try karo."
             else -> "Server error $code: $msg"
         }
+    }
+
+    private fun listModels(key: String): List<String> {
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15000
+            c.readTimeout = 30000
+            c.setRequestProperty("x-goog-api-key", key)
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw GeminiError(friendly(code, text), code)
+            val arr = JSONObject(text).optJSONArray("models") ?: throw GeminiError("Models ki list khali aayi.")
+            val re = Regex("gemini-(\\d+(?:\\.\\d+)?)")
+            val bad = listOf("image", "tts", "audio", "live", "embedding", "robotics", "computer-use", "vision", "aqa")
+            val scored = ArrayList<Pair<String, Double>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val name = o.optString("name").removePrefix("models/")
+                val methods = o.optJSONArray("supportedGenerationMethods") ?: continue
+                var ok = false
+                for (j in 0 until methods.length()) if (methods.getString(j) == "generateContent") ok = true
+                if (!ok || !name.startsWith("gemini") || !name.contains("flash") || bad.any { name.contains(it) }) continue
+                var score = (re.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0) * 1000
+                if (name.contains("lite")) score -= 1
+                if (name.contains("preview") || name.contains("exp")) score -= 0.5
+                scored.add(name to score)
+            }
+            return scored.sortedByDescending { it.second }.map { it.first }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Key se available flash models dekhkar pehla wo model chunta hai jo asal mein chal jaye (free tier mein). */
+    fun findWorkingModel(key: String): String {
+        val names = listModels(key).take(5)
+        if (names.isEmpty()) throw GeminiError("Is key se koi Gemini flash model nahi mila.")
+        var lastErr: GeminiError? = null
+        for (m in names) {
+            try {
+                ask(key, m, "Reply with the JSON {\"ok\":true}", "ping")
+                return m
+            } catch (e: GeminiError) {
+                if (e.code == 400 && e.message?.contains("key", ignoreCase = true) == true) throw e
+                lastErr = e
+            }
+        }
+        throw lastErr ?: GeminiError("Koi model chal nahi paya.")
     }
 }

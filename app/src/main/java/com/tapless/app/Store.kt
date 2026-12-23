@@ -21,6 +21,13 @@ object Store {
         p(c).edit().putString("key", key.trim()).putString("model", m).putString("wake", w).apply()
     }
 
+    fun asked(c: Context): Boolean = p(c).getBoolean("askedPerms", false)
+    fun setAsked(c: Context) { p(c).edit().putBoolean("askedPerms", true).apply() }
+
+    fun theme(c: Context): Int = p(c).getInt("theme", 0)   // 0 system, 1 light, 2 dark
+    fun setTheme(c: Context, t: Int) { p(c).edit().putInt("theme", t).apply() }
+    fun saveModel(c: Context, m: String) { p(c).edit().putString("model", m).apply() }
+
     fun saveLang(c: Context, lang: String) {
         p(c).edit().putString("lang", lang).apply()
     }
